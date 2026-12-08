@@ -1,19 +1,69 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
+const MODEL = 'gemini-3.1-flash-lite';
+const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
-  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-  const key = process.env.OPENROUTER_API_KEY;
-  if (!key) return res.status(503).json({ error: 'AI tutor is not configured' });
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) return res.status(503).json({ error: 'Gemini is not configured. Add GEMINI_API_KEY to Vercel.' });
+
   const { message, grade } = req.body ?? {};
-  if (typeof message !== 'string' || !message.trim()) return res.status(400).json({ error: 'Message is required' });
+  if (typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ error: 'Message is required' });
+  }
+  if (message.length > 6000) {
+    return res.status(400).json({ error: 'Please keep each question under 6,000 characters.' });
+  }
+
+  const prompt = [
+    'You are EduRealm, a helpful, patient educational tutor.',
+    `Explain concepts clearly for a learner studying at ${typeof grade === 'string' ? grade.slice(0, 40) : 'their school level'}.`,
+    'Use age-appropriate language. Break difficult ideas into simple steps and examples.',
+    'Help the learner understand instead of only giving an unexplained answer.',
+    'If the question is unclear, ask one short clarifying question.',
+    'Do not ask for personal information such as a full name, address, school login, password, or phone number.',
+    '',
+    'Learner question:',
+    message.trim()
+  ].join('\n');
+
   try {
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const response = await fetch(ENDPOINT, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://edurealm.vercel.app', 'X-Title': 'EduRealm' },
-      body: JSON.stringify({ model: 'openai/gpt-4o-mini', messages: [{ role: 'system', content: `You are EduRealm, a friendly educational tutor. Explain clearly at the learner's level: ${grade || 'general'}. Encourage understanding, show steps, and never just give unexplained answers.` }, { role: 'user', content: message }], temperature: 0.6 })
+      headers: {
+        'x-goog-api-key': key,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: MODEL,
+        input: prompt
+      })
     });
-    if (!response.ok) return res.status(502).json({ error: 'AI provider request failed' });
-    const data = await response.json();
-    return res.status(200).json({ reply: data.choices?.[0]?.message?.content ?? 'I could not create a reply.' });
-  } catch { return res.status(500).json({ error: 'Tutor request failed' }); }
+
+    const data = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      console.error('Gemini API request failed:', response.status);
+      if (response.status === 429) {
+        return res.status(429).json({ error: 'Gemini free-tier limit reached. Please wait a little and try again.' });
+      }
+      if (response.status === 401 || response.status === 403) {
+        return res.status(503).json({ error: 'Gemini rejected the API key. Check GEMINI_API_KEY in Vercel.' });
+      }
+      return res.status(502).json({ error: 'Gemini could not answer right now. Please try again.' });
+    }
+
+    const reply = typeof data?.output_text === 'string' ? data.output_text.trim() : '';
+    if (!reply) return res.status(502).json({ error: 'Gemini returned an empty answer. Please try again.' });
+
+    return res.status(200).json({ reply });
+  } catch (error) {
+    console.error('EduRealm tutor request failed:', error);
+    return res.status(500).json({ error: 'Tutor request failed. Please try again.' });
+  }
 }
